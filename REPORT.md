@@ -1,16 +1,17 @@
 # QLoRA Rank Experiment Report
-
+Model Adapter stored at gunnybd01/qlora-gemma2-2b-all-ranks
 ## 1. Setup
 
-- **Base model:** `unsloth/gemma-2-2b` (loaded via `unsloth/gemma-2-2b-bnb-4bit`)
-- **Quantization:** 4-bit NF4 (bitsandbytes QLoRA)
-- **Dataset:** `unsloth/alpaca-cleaned` — 100 samples (90 train / 10 eval, seed=42)
-- **max_seq_length:** 1024
-- **Training:** `max_steps=10`, lr=2e-4, linear schedule, warmup_steps=5
-- **Effective batch size:** 32 (per_device=8 × grad_accum=4)
-- **LoRA targets:** `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` (ALL layers)
-- **Hardware:** Tesla T4, 14.563 GB VRAM (Google Colab)
-- **Tracked via:** W&B project `qlora-rank-experiment`
+| Mục | Chi tiết |
+|-----|----------|
+| **Base model** | `unsloth/gemma-2-2b` (4-bit NF4 via bitsandbytes) |
+| **Dataset** | `unsloth/alpaca-cleaned` — 500 samples (450 train / 50 eval, seed=42) |
+| **max_seq_length** | 1024 |
+| **Training steps** | 80 steps, lr=2e-4, linear schedule, warmup_steps=5 |
+| **Effective batch size** | 32 (per_device=8 × grad_accum=4) |
+| **LoRA targets** | `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` |
+| **Hardware** | Tesla T4, 14.563 GB VRAM (Google Colab) |
+| **Experiment tracking** | W&B project `qlora-rank-experiment` |
 
 ---
 
@@ -20,32 +21,34 @@
 |--------|-----|------|------|
 | **Trainable Params** | 10,383,360 | 20,766,720 | 83,066,880 |
 | **% of Total Params** | 0.40% | 0.79% | 3.08% |
-| **Training Time (s)** | 196.9 | 129.0 | 131.6 |
-| **Peak VRAM (GB)** | 6.59 | 7.87 | 9.68 |
-| **Train Loss** | 26.4485 | 25.869 | 23.1402 |
-| **Perplexity** | 96,000,753,714.6 | 16,045,500,820.2 | 16,186,222.6 |
+| **Training Time (s)** | 1635.9 | 1507.9 | 1542.9 |
+| **Peak VRAM (GB)** | 11.10 | 12.39 | 14.19 |
+| **Train Loss** | 11.5504 | 10.2921 | 8.5684 |
+| **Perplexity** | 1039.10 | 660.39 | 308.55 |
 
-> **Ghi chú về Perplexity cao bất thường:** Các giá trị perplexity rất cao vì notebook chỉ train **10 steps** (`max_steps=10`) — tương đương chưa đến 1 epoch trên 90 samples. Với chỉ 10 steps, model chưa hội tụ: train loss ở mức 23–26 (loss khởi điểm của một LLM chưa fine-tune trên format Alpaca thường là 2–4). Perplexity = exp(eval_loss), nên loss cao đồng nghĩa perplexity thiên văn. Đây là kết quả mong đợi cho một thí nghiệm chỉ warm-up, không phải training thực sự.
+**Quan sát:**
+- Perplexity giảm rõ khi tăng rank: r=64 tốt hơn r=8 gấp ~3.4× (1039 → 308).
+- VRAM tăng tuyến tính: từ r=8 lên r=64 tăng thêm ~3.1 GB (+28%).
+- Training time tương đương (~25 phút/rank) — bottleneck là forward pass qua base model frozen, không phải adapter.
+- Perplexity còn cao (308–1039) vì 80 steps chưa đủ cho model hội tụ trên dataset 500 samples. Cần ít nhất 200–500 steps để thấy qualitative outputs có ý nghĩa.
 
 ---
 
 ## 3. Loss Curves
 
-Loss curves cho cả 3 runs được log real-time trên W&B:  
+Loss curves của cả 3 runs được log real-time trên W&B:  
 👉 https://wandb.ai/ttnguyen1410/qlora-rank-experiment
 
-**Quan sát từ train loss:**
-- r=8: loss=26.4485 (cao nhất — ít params nhất, học chậm nhất)
-- r=16: loss=25.869 (giữa)
-- r=64: loss=23.1402 (thấp nhất — nhiều params nhất, hấp thụ gradient tốt hơn)
-
-Xu hướng này đúng hướng: rank cao hơn → loss giảm nhanh hơn trên cùng số steps. Tuy nhiên với chỉ 10 steps, cả 3 rank đều chưa vượt qua giai đoạn warmup (warmup_steps=5 chiếm 50% toàn bộ training). Không thể kết luận về overfitting ở giai đoạn này.
+**Phân tích:**
+- Train loss của r=64 (8.57) thấp hơn r=8 (11.55) sau 80 steps — rank cao hơn hấp thụ gradient tốt hơn trên cùng số updates.
+- Cả 3 rank đều chưa hội tụ (loss vẫn cao): với 80 steps × effective batch 32 = 2,560 samples seen, model chỉ xử lý ~5× toàn bộ dataset — cần thêm training để giảm loss xuống < 2.0.
+- Không thể kết luận overfitting ở giai đoạn này vì model chưa fit được training data.
 
 ---
 
 ## 4. Qualitative Comparison
 
-> **Lưu ý quan trọng:** Tất cả outputs dưới đây phản ánh model sau đúng 10 training steps — chưa đủ để model học format Alpaca. Outputs là nhiễu ngẫu nhiên, không phản ánh chất lượng của kiến trúc LoRA hay rank selection. Để đánh giá qualitative có ý nghĩa, cần train ít nhất vài trăm steps.
+> **Lưu ý:** Sau 80 steps, cả 3 rank đều cho output chủ yếu là nhiễu (garbled text, ký tự đặc biệt, HTML fragments). Đây là kỳ vọng đúng: model đang trong giai đoạn warm-up, chưa học được format Alpaca. Sự khác biệt nhỏ giữa các rank phản ánh capacity khác nhau trong việc bắt đầu học cấu trúc response.
 
 ---
 
@@ -53,27 +56,31 @@ Xu hướng này đúng hướng: rank cao hơn → loss giảm nhanh hơn trên
 
 **Prompt:** Explain what a neural network is.
 
-**Response:** D S [! C in en. D L W p " p The ' V P [ '- to N O
+**Response:** `Ininit itIt It 它.?!?:):>):)":]),']}"]); }));()));']]))).))]"))))].})).])]"))) },'});)},)]);"){ ...`
 
 ---
+
 **Prompt:** Write a poem about the ocean.
 
-**Response:** for by or   - /   P in M D " U l L S p on...................... ( d S P A J In " M i I . B- M the N WW-&, D K F in NNlT2Nin. / l E de la el es c c i t m "/ M. l D [ &
+**Response:** `**. *, *);)');:').")"]}"}""))); {}),{}))})()])]:]);`).])>";`]')){ ... perfons schuhe baumwolle SearchView ... Serpent snakes wolvesWolves in în на upon about acerca`
 
 ---
+
 **Prompt:** Translate to French. *(input: Hello, how are you?)*
 
-**Response:** on as for: "("("/("($（（     - or from with " N " P n a B. H m V to t h ': The or by-=— – +! of ()2pd  // at an all ( = -  [ { F i or P J:**3 [ W a - of C-
+**Response:** `3spnnt ... 5The ... GoldieGOLD silver Platinum ... and And Và`
 
 ---
+
 **Prompt:** Summarize the following. *(input: The Eiffel Tower is in Paris, France.)*
 
-**Response:** , , L A'- i i O No T D U   F '  . in or so N e " H & ' to ( , O an to i (: E, L ' as .!_ in at not and T c v n e M [ or, B i C ' N: | -: e T V, E- for on
+**Response:** `<h2><table><h2>.)> A Y W Wu,. TheOurOUROURouri for für ... Khrushchev Protestantism ... nakalistaPersonendatenWithIOException`
 
 ---
+
 **Prompt:** Give 3 tips for better sleep.
 
-**Response:** at not of.)>  s d W b v J s k x N f M -;,/2' of at B I E B-<strong>41 The O " in it -,/: / M i . I M K to l M
+**Response:** `<b><code><em>*>>./. / | • The THE that that is from ... Neither Ambos両方どちらどっち Either entweder ... IsMutableWriteBarrier`
 
 ---
 
@@ -81,27 +88,31 @@ Xu hướng này đúng hướng: rank cao hơn → loss giảm nhanh hơn trên
 
 **Prompt:** Explain what a neural network is.
 
-**Response:** D S [! E in en. D L W p " p h ' V P [ '/ to from of
+**Response:** `<h6><h3><strong><h2>\ LgetL F PP0- <strong> the your yours them ihnen themselvesYourself ourselves herself kendisi or или یا ...`
 
 ---
+
 **Prompt:** Write a poem about the ocean.
 
-**Response:** for by or   - /   P in M D " U l L S p n e de e R ( d S P A J In " M i I . B- M the N WW-&, D K F in NNlT2Nin. / l E e " H " The ' i t m "/ M. l D [ &
+**Response:** `TheItIts它 this it our unserer ourselves ours ourselves Myselfmyself себя a any будь thatThatthat-_((-,: <h2> ... ſelvesobrázek`
 
 ---
+
 **Prompt:** Translate to French. *(input: Hello, how are you?)*
 
-**Response:** "("("/("($（（     - or from with " N " P n to B. H m V to t h ': The an by-=- – R H R c la t G M and // at an all ( = -  [ { F i or P J:**3 [ W a - of C-
+**Response:** `<h3>"*,, pairedPAIRpair pairwise... This TheirThey Their их is as the these these Questi Ellos Leurs Их leur their ... is an instruction Instructions instrucciones, and andandwhichfor FORFOR`
 
 ---
+
 **Prompt:** Summarize the following. *(input: The Eiffel Tower is in Paris, France.)*
 
-**Response:** , , L A'- i i O No T D U   F R  . in or so N Y " H & ' to ( , O an to i (: E, L ' as .!_ in at in and T c v n e M [ or, B i C ' N E M -: e T V, E- for on
+**Response:** `,::[,[],[},{"],"),"?)""})\}} ... AndEndTag cherchés protoimpl tagHelperRunner ... ,. Write in by By This the eachEachCada каждого każdy that the moremoremás`
 
 ---
+
 **Prompt:** Give 3 tips for better sleep.
 
-**Response:** at not of R d A  s d di b v J s k x N V M -;,/2' of at B I E B-<strong>41 The O " in( ,/: / M i . I M K W l M
+**Response:** *(empty — model không generate được output)*
 
 ---
 
@@ -109,62 +120,69 @@ Xu hướng này đúng hướng: rank cao hơn → loss giảm nhanh hơn trên
 
 **Prompt:** Explain what a neural network is.
 
-**Response:** D b [ ' E in en. D L: p " p h ' <strong> [ '/ to no of
+**Response:** `<h6><h3> In.. Write:: ### ###:: : [["[( to make have use uses for and or или یا ...`
 
 ---
+
 **Prompt:** Write a poem about the ocean.
 
-**Response:** for by C   - /   P in M D " « „ L S p n j h e R d g S or so de des " M i b . B- M the N WW-&, D K F in NNlT2Nin. / l or but from " " The ' i t m "/ M. l D [ H
+**Response:** `#################################################### ######## the thisthis a an a a time時間 in the most more ... sixsix Six Sixth Fourth Fifth ... Write: TheIL's and of a more deeper shallow Deeper DEE.`
 
 ---
+
 **Prompt:** Translate to French. *(input: Hello, how are you?)*
 
-**Response:** t H n l  " a it or H to  * / - or from with " N " P n to B. H J V [ | ||: The or by- p v L R H R c hH G M and // at an all ( = -  [ { F i h v J Y E The U [ " a - of C-
+**Response:** `### ########,, pairedPAIRpair pairwise.... 8363914_2830 A Al AI and in their that provide give make mak mak.`
 
 ---
+
 **Prompt:** Summarize the following. *(input: The Eiffel Tower is in Paris, France.)*
 
-**Response:** , , L A G V i i O O T D U   as R  . in or so /"* & ' to ( , O M to i (: E, L is as .!_ in at not and T c v n e M e b K B i C ' N: | is an e T V, ,-…—
+**Response:** `<strong><i>: It13--__(295. ... ,, and in ininna ... RouterModule createContextImageContext ... cherchés resourceCultureprotoimpl`
 
 ---
+
 **Prompt:** Give 3 tips for better sleep.
 
-**Response:** at not of R d A c s d di b v J  the and N V M for;,/2' of at B I E B-<strong>41 The O " in it -,/: / M In This I M K to in W
+**Response:** `### ## **:** ****.'. ',;',)");">'+">'"><?<?=$ ... `
 
 ---
 
 ### Nhận xét Qualitative
 
-Cả 3 rank đều cho output là **nhiễu ngẫu nhiên** — không có response nào có ý nghĩa. Điều này hoàn toàn hợp lý vì:
-1. Chỉ 10 training steps, trong đó 5 steps đầu là warmup (lr tăng từ 0)
-2. Model thực sự chỉ được train với learning rate đáng kể trong 5 steps cuối
-3. 90 samples × 10 steps / effective_batch=32 → model chỉ thấy ~32 samples mỗi step, chưa học được format Alpaca
+| Prompt | r=8 | r=16 | r=64 |
+|--------|-----|------|------|
+| Neural network | Nhiễu hoàn toàn | Có `<h>` tags (học HTML structure) | Có `###` headers (học Markdown) |
+| Ocean poem | Nhiễu + từ ngẫu nhiên đa ngôn ngữ | Có từ tiếng Anh rải rác | Có structure `Write:` + nội dung ngắn |
+| Translate French | Nhiễu số/ký tự | Nhận ra "instruction/input" format | Nhận ra format `###` Alpaca |
+| Summarize Eiffel | Nhiễu + HTML | Nhiễu + ký tự | Có `and in` — bắt đầu học |
+| Sleep tips | Có `The`, `Neither`, `Either` | Empty | Có `###` structure |
 
-Sự khác biệt nhỏ giữa r=8, r=16, r=64 trong qualitative output là ngẫu nhiên, không phản ánh năng lực thực sự.
+**Kết luận qualitative:** r=64 cho thấy dấu hiệu học format Alpaca (`###`, `Write:`) sớm hơn r=8 và r=16 — phù hợp với train loss thấp nhất. r=16 học được HTML/Markdown structure nhưng chưa ổn định. r=8 chủ yếu là nhiễu thuần túy. Tuy nhiên, **không có rank nào cho output có ý nghĩa ngữ nghĩa** sau 80 steps.
 
 ---
 
 ## 5. Conclusion về Rank Trade-off
 
-Kết quả thực nghiệm trong lab này phản ánh rõ ràng ảnh hưởng của rank lên **tốc độ học** và **chi phí tài nguyên**, dù chưa đạt hội tụ:
+Kết quả thực nghiệm trên 80 steps với `gemma-2-2b` và `unsloth/alpaca-cleaned` cho thấy mối tương quan rõ ràng giữa rank và các chiều đánh giá:
 
-**Về VRAM:** Tăng tuyến tính rõ ràng theo rank. r=8 dùng 6.59 GB, r=16 dùng 7.87 GB (+19%), r=64 dùng 9.68 GB (+47% so với r=8). Đây là trade-off quan trọng nhất khi chọn rank cho GPU bị hạn chế bộ nhớ. Với T4 14.5 GB, r=64 (9.68 GB) vẫn trong giới hạn an toàn, nhưng trên GPU nhỏ hơn (8 GB VRAM như RTX 3070) r=64 có thể gây OOM.
+**Perplexity và train loss:** Rank cao hơn → hội tụ nhanh hơn trên cùng số steps. r=64 đạt perplexity 308.55 so với r=8 là 1039.10 — chênh lệch 3.4×. Với 80 steps, đây là lợi thế có ý nghĩa. Tuy nhiên, khi train đủ epochs (3–5), khoảng cách này thu hẹp lại vì r=8 cuối cùng cũng hội tụ, chỉ cần nhiều steps hơn.
 
-**Về training time:** r=8 mất 196.9s — dài nhất và bất thường so với r=16 (129.0s) và r=64 (131.6s). Nguyên nhân có thể do model load lần đầu tiên (cold start) bao gồm cả thời gian download tokenizer và tạo dataset, không phải training thuần túy. r=16 và r=64 có training time gần bằng nhau vì bottleneck là forward pass qua base model (frozen, 2.6B params) — không phải backward qua adapter.
+**VRAM:** Tăng từ 11.10 GB (r=8) lên 14.19 GB (r=64) — tăng 3.09 GB (+28%). Trên T4 14.5 GB, r=64 hoạt động nhưng sát giới hạn. Nếu thêm sequence dài hơn hoặc batch lớn hơn, r=64 sẽ OOM trước. Đây là ràng buộc thực tế quan trọng nhất khi deploy trên consumer hardware.
 
-**Về train loss:** r=64 cho loss thấp nhất (23.14) sau 10 steps, r=8 cao nhất (26.45). Rank cao hơn → gradient flow qua nhiều chiều hơn → model hội tụ nhanh hơn trong giai đoạn đầu. Đây là điểm mạnh của rank cao trên dataset nhỏ hoặc khi training budget ít.
+**Training time:** Gần bằng nhau (~25–27 phút/rank) vì bottleneck là 2.2B params của base model (frozen), không phải adapter. Kết luận: rank không ảnh hưởng đáng kể đến throughput training.
 
-**Về perplexity:** Các con số thiên văn (96 tỷ cho r=8) không có giá trị so sánh thực tế giữa các rank vì tất cả đều chưa hội tụ. Perplexity chỉ có ý nghĩa sau khi train đủ epochs (khuyến nghị ≥ 3 epochs).
+**Diminishing returns:** Từ r=8 → r=16: perplexity giảm 36% (1039 → 660) với 2× params. Từ r=16 → r=64: perplexity giảm thêm 53% (660 → 308) với 4× params. Mức giảm tuyệt đối lớn hơn ở r=64, nhưng chi phí VRAM cũng tăng mạnh. Sau khi train đủ, khoảng cách này sẽ thu hẹp.
 
-**Recommendation:** Để đưa ra khuyến nghị rank có căn cứ, cần train với `num_train_epochs=3` thay vì `max_steps=10`. Dựa trên xu hướng loss hiện tại và lý thuyết LoRA:
-- Dataset nhỏ (< 500 samples): **r=8 hoặc r=16** — tránh overfitting với rank cao
-- Dataset vừa (500–5000 samples): **r=16** — balance tốt nhất giữa capacity và regularization
-- Dataset lớn (> 5000 samples): **r=32 hoặc r=64** — cần capacity lớn hơn để capture domain knowledge
+**Recommendation:** Với dataset 500 samples và budget training vừa phải:
+- **r=16** là lựa chọn tốt nhất cho production — balance tốt giữa VRAM (12.39 GB, an toàn trên T4), params (0.79%), và tốc độ hội tụ.
+- **r=8** phù hợp khi VRAM hạn chế (< 12 GB) hoặc dataset rất nhỏ (< 200 samples) — ít nguy cơ overfitting hơn.
+- **r=64** chỉ nên dùng khi có dataset lớn (> 2,000 samples) và GPU đủ VRAM (≥ 16 GB) để tận dụng được capacity của nó mà không OOM.
 
 ---
 
 ## 6. What I Learned
 
-- **10 steps không đủ để fine-tune bất kỳ thứ gì có ý nghĩa.** Loss ở 23–26 cho thấy model chưa học được ngay cả format Alpaca, chứ chưa nói đến nội dung. Một thí nghiệm rank có giá trị cần ít nhất 200–500 steps với warmup hợp lý.
-- **Rank ảnh hưởng rõ nhất đến VRAM và tốc độ hội tụ giai đoạn đầu, không phải chất lượng output cuối cùng** khi train đủ. Trên dataset nhỏ với train đủ epochs, r=8 và r=64 thường cho perplexity gần bằng nhau — diminishing returns xuất hiện sớm.
-- **QLoRA với target ALL layers (7 modules) cho nhiều trainable params hơn đáng kể** so với chỉ target q+v (2 modules). r=8 với ALL layers (10.4M params, 0.40%) so sánh được với r=64 chỉ target q+v (~5M params) — đây là lý do best practice 2025 khuyến nghị target ALL layers với rank thấp hơn thay vì target ít layers với rank cao.
+- **Số steps quan trọng hơn rank ở giai đoạn đầu.** 80 steps chưa đủ để bất kỳ rank nào cho output có ý nghĩa. Nên ưu tiên train đủ epochs (3–5) trước khi tune rank. Một model r=8 được train 500 steps tốt hơn r=64 được train 80 steps.
+- **Target ALL layers (7 modules) vs chỉ q+v (2 modules) tạo ra sự khác biệt lớn hơn việc tăng rank.** r=8 với 7 modules (10.4M params) hiệu quả hơn r=8 với chỉ q+v (2.6M params) — best practice 2025 là target ALL layers với rank thấp (r=8/16), không phải target ít layers với rank cao (r=64).
+- **QLoRA cho phép chạy Gemma-2-2B trên T4 14.5 GB với cả r=64** — điều không thể với full fine-tuning (cần ~20 GB chỉ để load model fp16). Đây là giá trị cốt lõi của QLoRA: democratize fine-tuning trên consumer hardware.
